@@ -1,0 +1,114 @@
+# full-text-rss 0.2.2-1 (#948)
+# 上流の事実根拠: steffenr/full-text-rss の Dockerfile / docker/entrypoint.sh /
+# compose.yaml / README (2026-12-19 読み取り)。
+# - イメージは nginx + PHP-FPM を非特権ユーザ www-data (uid 82) で 8080 番実行。
+# - ENTRYPOINT は /usr/local/bin/ftr-entrypoint (docker/entrypoint.sh)。
+# - 内蔵 HEALTHCHECK は wget で http://127.0.0.1:8080/healthz を探査。
+# - APP_KEY 未設定時は起動ごとに一時キーを生成 (セッションは再起動で切れる)。
+# - FTR_ADMIN_PASSWORD_HASH が空の間は /admin ログインは無効 (既定資格情報なし)。
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Official upstream image (steffenr/full-text-rss on Docker Hub),
+    # version-pinned to the 0.2.2 tag for amd64 and arm64 (verified from
+    # the Docker Hub API 2026-12-19 12:20 JST: amd64 54,144,753 B,
+    # arm64 53,932,070 B), not latest. The image is bundled unmodified.
+    # Full-Text RSS is AGPL-3.0-only (upstream LICENSE bundled verbatim
+    # as upstream-LICENSE.txt); the Full-Text RSS name is a trademark
+    # of its owner (disclosed in all 26 languages). It is a clean-room
+    # Laravel rebuild of the classic Full-Text RSS: it turns partial
+    # RSS/Atom feeds and single article URLs into full-text feeds.
+    image: steffenr/full-text-rss:0.2.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:82"
+    # Runs as uid 1000 (TOS standard) with the image's www-data
+    # group (82): /var/lib/nginx is 750 www-data-owned, so gid 82
+    # is needed to reach the nginx tmp volume (bootcheck 18/18).
+    # Non-root; no root process (V1 clean).
+    # Volumes (all under the app data folder):
+    # - storage/ holds sessions, cache, logs and pattern imports. The
+    #   generated APP_KEY file (.app_key, mode 600) also lives here so
+    #   sessions survive restarts. Deleting the app data folder deletes
+    #   sessions, cache, logs and the key (disclosed in all 26 languages).
+    # - site_config/ holds the extraction patterns: standard/ is the
+    #   imported community collection, custom/ holds your own patterns
+    #   and overrides. The container user must be able to write
+    #   site_config/custom for admin edits to persist.
+    # - nginx-tmp/ holds nginx temp files (client_body/proxy/fastcgi);
+    #   the image path is www-data-owned and must be writable.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/storage:/var/www/html/storage
+      - /Volume1/DockerAppData/__APP_ID__/data/site_config:/var/www/html/site_config
+      - /Volume1/DockerAppData/__APP_ID__/data/nginx-tmp:/var/lib/nginx/tmp
+    # Web UI / feed API on one port only (8080 inside the container):
+    # the feed builder at /, /feed, /extract, the legacy
+    # /makefulltextfeed.php and /extract.php aliases, /admin and
+    # /health are all served from this one port.
+    ports:
+      - "19563:8080"
+    environment:
+      # APP_KEY is set by the entrypoint wrapper below from the
+      # persisted .app_key file; do not put a literal key here (F10).
+      # The upstream image defaults below are repeated explicitly so
+      # the packaged behaviour is visible and stable (they match the
+      # image ENV (except FTR_CACHE_BOOT, deliberately false - see
+# below): FTR_DEBUG=admin,
+      # FTR_XSS_FILTER=true).
+      - FTR_CACHE_BOOT=false
+      # FTR_CACHE_BOOT=false: bootstrap/cache is www-data-owned, so
+      # config:cache dies as uid 1000 (bootcheck run A). Views are
+      # compiled to storage/framework/views instead (volume).
+      - APP_VERSION=0.2.2
+      # The image reports version "dev" (build ARG unset); pin it.
+      - DB_DATABASE=/var/www/html/storage/database.sqlite
+      # SQLite (unused in practice) stays inside the storage volume.
+      - FTR_DEBUG=admin
+      - FTR_XSS_FILTER=true
+      - FTR_DEFAULT_ENTRIES=15
+      - FTR_MAX_ENTRIES=30
+      - FTR_CACHE_ENABLED=false
+      - FTR_CACHE_TTL=600
+      - FTR_RATE_LIMIT=60
+      # Admin login stays disabled until a bcrypt hash is supplied
+      # (FTR_ADMIN_PASSWORD_HASH empty = no admin login, no default
+      # credentials. The admin panel ships locked; App Center offers
+      # no per-install env editing, so it stays locked in normal use.)
+      - FTR_ADMIN_PASSWORD_HASH=
+      - FTR_ALLOW_PRIVATE_NETWORKS=false
+      - FTR_CORS=false
+      # No TZ variable: the upstream .env.example / README list no
+      # timezone setting.
+    # The upstream image generates a temporary APP_KEY on every start
+    # when none is set, which ends sessions on restart, and shipping
+    # a fixed key would ship a known secret (F10). So this wrapper
+    # generates a random 32-byte key once, saves it as .app_key in
+    # the TOS data folder (mode 600, never logged), reuses it on
+    # later starts, and then execs the image's own entrypoint
+    # (/usr/local/bin/ftr-entrypoint), which creates the writable
+    # paths, optionally caches config/routes/views, and runs
+    # php-fpm + nginx. Keep .app_key private and backed up: without
+    # it, encrypted sessions cannot be read.
+    entrypoint: ["sh", "-c", "set -e\nif [ ! -s /var/www/html/storage/.app_key ]; then head -c 32 /dev/urandom | base64 > /var/www/html/storage/.app_key && chmod 600 /var/www/html/storage/.app_key; fi\nAPP_KEY=base64:$$(cat /var/www/html/storage/.app_key) exec /usr/local/bin/ftr-entrypoint"]
+    # The image ships its own HEALTHCHECK (wget GET of /healthz);
+    # the compose repeats the same probe so the TOS installer sees
+    # it explicitly. The image is Alpine-based and ships busybox
+    # wget (verified from the upstream Dockerfile HEALTHCHECK).
+    # /health (liveness JSON, reports the version) is the documented
+    # endpoint; /healthz is the probe the image itself uses.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # The connection is plain HTTP (the container has no TLS
+    # setting); use it only on a trusted LAN and never expose it
+    # to the internet unless a reverse proxy is put in front
+    # (see the .lang, disclosed in all 26 languages).
+
+x-app-meta:
+  web:
+    port: 19563
+    protocol: http
